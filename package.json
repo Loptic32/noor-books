@@ -1,0 +1,15 @@
+{
+  "name": "noor-books",
+  "private": true,
+  "type": "module",
+  "scripts": { "deploy": "wrangler deploy" },
+  "devDependencies": { "wrangler": "^4.0.0" },
+  "cloudflare": {
+    "bindings": {
+      "BOOKS": { "description": "مكان ملفات الكتب. خله مثل ما هو" },
+      "ORIGINS": { "description": "عنوان نور. خله مثل ما هو" },
+      "SB_URL": { "description": "عنوان حسابات نور. خله مثل ما هو" },
+      "SB_KEY": { "description": "مفتاح عام مو سر. خله مثل ما هو" }
+    }
+  }
+}
