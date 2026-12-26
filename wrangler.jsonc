@@ -4,6 +4,7 @@
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  "triggers": { "crons": ["* * * * *"] },
   "r2_buckets": [{ "binding": "BOOKS", "bucket_name": "noor-books","preview_bucket_name": "noor-books" }],
   "vars": { "ORIGINS": "https://loptic32.github.io", "SB_URL": "https://xweeclseltchpcqaehrv.supabase.co", "SB_KEY": "sb_publishable_2-GdFlH0AgGmxamd80Cl6A_z5AuZkm8" }
 }
