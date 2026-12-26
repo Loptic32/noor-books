@@ -2,6 +2,7 @@
 // المجاني ١٠ جيجا، فنوقف الرفع قبلها (CAP) عشان ما تنحسب فلوس أبداً.
 //   GET /list          كتبي وأحجامها     PUT /f/<ملف>  رفع     GET /f/<ملف>  تنزيل     DELETE /f/<ملف>  حذف
 //   /s/<ملف> نفسها حق الكتب المشتركة: الكل يقراها، وصاحب البرنامج بس يرفعها ويحذفها
+//   GET /box  قفل عام حق كلام الكتب     PUT /box  يفتح القفل حق الحسابات الموافق عليها بس
 //   GET /push  المفتاح العام حق التنبيهات     PUT /push  أجهزة الشخص ومواعيده، ويرسلها المخزن بوقتها كل دقيقة
 const FILE = /^\/([fs])\/([\w-]{1,64}(?:\.\d{1,3}-\d{1,3})?\.pdf)$/, ALL = 'shared/', seen = new Map();
 const cfg = e => ({ cap: +e.CAP || 9.5e9, share: { owner: +e.OWNER || 2e9, member: +e.MEMBER || 5e8 }, max: 52428800 });
@@ -32,6 +33,18 @@ let keys; async function vapid(env) {
   if (keys) return keys; const K = 'sys/vapid.json'; let o = await env.BOOKS.get(K);
   if (!o) { const k = await C.generateKey(EC('ECDSA'), true, ['sign', 'verify']); await env.BOOKS.put(K, JSON.stringify({ pub: b64(await C.exportKey('raw', k.publicKey)), key: await C.exportKey('jwk', k.privateKey) }), { onlyIf: new Headers({ 'if-none-match': '*' }) }); o = await env.BOOKS.get(K); }
   const j = await o.json(); return keys = { pub: j.pub, key: await C.importKey('jwk', j.key, EC('ECDSA'), false, ['sign']), t: new Map() };
+}
+// كلام صفحات الكتب محطوط مع البرنامج مقفول، ومفتاحه مقفول بهالقفل. الخاص ينولد بالمخزن وما يطلع منه
+let box; async function lock(env) {
+  if (box) return box; const K = 'sys/box.json'; let o = await env.BOOKS.get(K);
+  if (!o) { const k = await C.generateKey(EC('ECDH'), true, ['deriveBits']); await env.BOOKS.put(K, JSON.stringify({ pub: b64(await C.exportKey('raw', k.publicKey)), key: await C.exportKey('jwk', k.privateKey) }), { onlyIf: new Headers({ 'if-none-match': '*' }) }); o = await env.BOOKS.get(K); }
+  const j = await o.json(); return box = { pub: j.pub, key: await C.importKey('jwk', j.key, EC('ECDH'), false, ['deriveBits']) };
+}
+async function unlock(q, env) {
+  if (!(+q.headers.get('content-length') <= 2000)) return no(413, 'big'); const { e, iv, c } = await q.json().catch(() => ({})); try {
+    const both = await C.deriveBits({ name: 'ECDH', public: await C.importKey('raw', un64(e), EC('ECDH'), false, []) }, (await lock(env)).key, 256), k = await C.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc('noor words') }, await C.importKey('raw', both, 'HKDF', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    return J(200, { k: b64(await C.decrypt({ name: 'AES-GCM', iv: un64(iv) }, k, un64(c))) });
+  } catch { return no(400, 'key'); }
 }
 async function pass(k, aud, sub) {
   const now = Math.floor(Date.now() / 1000), h = k.t.get(aud); if (h && h.exp > now + 3600) return h.t; const exp = now + 43200, s = b64(enc('{"typ":"JWT","alg":"ES256"}')) + '.' + b64(enc(JSON.stringify({ aud, exp, sub })));
@@ -72,8 +85,8 @@ async function tick(env, to) {
 }
 
 async function run(q, env) {
-  const { pathname } = new URL(q.url), m = pathname.match(FILE), C = cfg(env); if (pathname === '/') return new Response(HI, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); if (!m && pathname !== '/list' && pathname !== '/push') return no(404, 'path');
-  const w = await who(q, env); if (w instanceof Response) return w; if (pathname === '/push') return bell(q, env, w); const mine = w.id + '/', key = m && (m[1] === 's' ? ALL : mine) + m[2], boss = w.role === 'owner';
+  const { pathname } = new URL(q.url), m = pathname.match(FILE), C = cfg(env); if (pathname === '/') return new Response(HI, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); if (pathname === '/box' && q.method === 'GET') return J(200, { key: (await lock(env)).pub }); if (!m && !['/list', '/push', '/box'].includes(pathname)) return no(404, 'path');
+  const w = await who(q, env); if (w instanceof Response) return w; if (pathname === '/push') return bell(q, env, w); if (pathname === '/box') return q.method === 'PUT' ? unlock(q, env) : no(405, 'method'); const mine = w.id + '/', key = m && (m[1] === 's' ? ALL : mine) + m[2], boss = w.role === 'owner';
   if (!m) { if (q.method !== 'GET') return no(405, 'method'); const files = {}, shared = {}; let used = 0; await each(env, mine, o => { files[o.key.slice(mine.length)] = o.size; used += o.size; }); await each(env, ALL, o => { shared[o.key.slice(ALL.length)] = o.size; if (boss) used += o.size; }); return J(200, { files, shared, used, room: C.share[w.role] }); }
   if (q.method === 'GET') { const o = await env.BOOKS.get(key); return o ? new Response(o.body, { headers: { 'content-type': 'application/pdf', 'cache-control': 'private, no-store' } }) : no(404, 'not_found'); }
   if (m[1] === 's' && !boss) return no(403, 'owner'); if (q.method === 'DELETE') { await env.BOOKS.delete(key); return J(204); }
