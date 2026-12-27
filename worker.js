@@ -58,10 +58,11 @@ async function seal(sub, text) {
   const key = await C.importKey('raw', await hk(salt, ikm, enc('Content-Encoding: aes128gcm\0'), 16), 'AES-GCM', false, ['encrypt']), iv = await hk(salt, ikm, enc('Content-Encoding: nonce\0'), 12);
   return cat(salt, new Uint8Array([0, 0, 16, 0, 65]), pub, await C.encrypt({ name: 'AES-GCM', iv }, key, cat(enc(text), new Uint8Array([2]))));
 }
-async function ring(env, dev, sub, m) {
+async function ring(env, dev, sub, m, again) {
   const k = await vapid(env), t = await pass(k, new URL(sub.endpoint).origin, env.ORIGINS.split(',')[0]), body = await seal(sub, JSON.stringify(m));
-  const r = await fetch(sub.endpoint, { method: 'POST', headers: { ttl: '10800', urgency: 'high', 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', authorization: `vapid t=${t}, k=${k.pub}` }, body });
-  if (r.status === 404 || r.status === 410) await env.BOOKS.delete(dev); else if (!r.ok) console.warn('push', r.status, new URL(sub.endpoint).host); return r.status;   // ٤٠٤ و٤١٠: الجهاز شال التطبيق
+  const r = await fetch(sub.endpoint, { method: 'POST', headers: { ttl: '10800', urgency: 'high', 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', authorization: `vapid t=${t}, k=${k.pub}` }, body }).catch(() => new Response(null, { status: 503 }));
+  if (!again && (r.status === 429 || r.status >= 500)) { await new Promise(f => setTimeout(f, 1500)); return ring(env, dev, sub, m, 1); }   // علقت لحظة: مرة ثانية
+  if (r.status === 404 || r.status === 410) await env.BOOKS.delete(dev); else if (!r.ok) console.warn('push', r.status, new URL(sub.endpoint).host); return r.status;   // ٤٠٤ و٤١٠: العنوان انلغى. الجهاز يعرف من had وياخذ عنوان يديد
 }
 const S = (x, n) => String(x ?? '').slice(0, n), row = x => x && Number.isFinite(x.due) && /^\/[\w/?=&.-]*$/.test(x.url || '/') && { id: S(x.id, 80), due: Math.round(x.due), title: S(x.title, 120), body: S(x.body, 300), url: S(x.url || '/', 200) };
 async function bell(q, env, w) {
@@ -71,7 +72,7 @@ async function bell(q, env, w) {
   if (Array.isArray(b.rows)) await env.BOOKS.put(mine + 'plan.json', JSON.stringify(b.rows.slice(0, 700).map(row).filter(Boolean)));
   if (!b.sub) return J(200, { ok: 1 });
   const { endpoint, p256dh, auth } = b.sub, len = s => { try { return un64(String(s)).length; } catch { return 0; } }; if (!good(endpoint) || len(p256dh) !== 65 || len(auth) !== 16) return no(400, 'sub');
-  const dev = await at(endpoint), tail = dev.slice(mine.length), sub = { endpoint, p256dh, auth }, devs = []; await env.BOOKS.put(dev, JSON.stringify(sub));
+  const dev = await at(endpoint), tail = dev.slice(mine.length), sub = { endpoint, p256dh, auth }, devs = []; if (b.had && !await env.BOOKS.head(dev)) return J(200, { ok: 1, lost: 1 }); await env.BOOKS.put(dev, JSON.stringify(sub));
   // نفس الجهاز بحساب ثاني؟ يروح من هناك. وأكثر من ٨ أجهزة؟ يروح أقدمهم
   await each(env, 'push/', o => { if (o.key !== dev && (o.key.endsWith('/' + tail) || o.key.startsWith(mine + 's/'))) devs.push(o); }); const old = devs.filter(o => o.key.startsWith(mine)).sort((x, y) => y.uploaded - x.uploaded).slice(7); for (const o of devs) if (!o.key.startsWith(mine) || old.includes(o)) await env.BOOKS.delete(o.key);
   return J(200, { ok: 1, sent: b.hello ? await ring(env, dev, sub, row({ id: 'hello', due: 0, ...b.hello })) : undefined });
