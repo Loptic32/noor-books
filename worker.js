@@ -60,7 +60,7 @@ async function seal(sub, text) {
 }
 async function ring(env, dev, sub, m, again) {
   const k = await vapid(env), t = await pass(k, new URL(sub.endpoint).origin, env.ORIGINS.split(',')[0]), body = await seal(sub, JSON.stringify(m));
-  const r = await fetch(sub.endpoint, { method: 'POST', headers: { ttl: '10800', urgency: 'high', 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', authorization: `vapid t=${t}, k=${k.pub}` }, body }).catch(() => new Response(null, { status: 503 }));
+  const r = await fetch(sub.endpoint, { method: 'POST', headers: { ttl: '28800', urgency: 'high', 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', authorization: `vapid t=${t}, k=${k.pub}` }, body }).catch(() => new Response(null, { status: 503 }));
   if (!again && (r.status === 429 || r.status >= 500)) { await new Promise(f => setTimeout(f, 1500)); return ring(env, dev, sub, m, 1); }   // علقت لحظة: مرة ثانية
   if (r.status === 404 || r.status === 410) await env.BOOKS.delete(dev); else if (!r.ok) console.warn('push', r.status, new URL(sub.endpoint).host); return r.status;   // ٤٠٤ و٤١٠: العنوان انلغى. الجهاز يعرف من had وياخذ عنوان يديد
 }
