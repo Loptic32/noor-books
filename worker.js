@@ -3,6 +3,7 @@
 //   GET /list          كتبي وأحجامها     PUT /f/<ملف>  رفع     GET /f/<ملف>  تنزيل     DELETE /f/<ملف>  حذف
 //   /s/<ملف> نفسها حق الكتب المشتركة: الكل يقراها، وصاحب البرنامج بس يرفعها ويحذفها
 //   GET /box  قفل عام حق كلام الكتب     PUT /box  يفتح القفل حق الحسابات الموافق عليها بس
+//   GET /bk  أيام نسخي الاحتياطية     PUT /bk/<يوم>  نسخة هالشهر (آخر ٤ بس)     GET /bk/<يوم>  تنزيلها
 //   GET /push  المفتاح العام حق التنبيهات     PUT /push  أجهزة الشخص ومواعيده، ويرسلها المخزن بوقتها كل دقيقة
 const FILE = /^\/([fs])\/([\w-]{1,64}(?:\.\d{1,3}-\d{1,3})?\.pdf)$/, ALL = 'shared/', seen = new Map();
 const cfg = e => ({ cap: +e.CAP || 9.5e9, share: { owner: +e.OWNER || 2e9, member: +e.MEMBER || 5e8 }, max: 52428800 });
@@ -85,9 +86,17 @@ async function tick(env, to) {
   await Promise.allSettled(U.map(async u => { const due = (await read(env, u.plan) || []).filter(x => x.due > from && x.due <= to); if (due.length) await Promise.allSettled(u.devs.map(async o => { const sub = await read(env, o); if (sub) for (const x of due) await ring(env, o.key, sub, { id: x.id, title: x.title, body: x.body, url: x.url }); })); }));
 }
 
+// نسخة احتياطية وحدة بالشهر لكل حساب، وآخر ٤ بس. اليوم لازم يكون اليوم صج، عشان جهاز ساعته غلط ما يطرد النسخ الصح
+async function copies(q, env, w, day) {
+  const at = `bk/${w.id}/`, L = []; if (day && q.method === 'GET') { const o = await env.BOOKS.get(at + day); return o ? new Response(o.body, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'private, no-store' } }) : no(404, 'not_found'); }
+  if (day ? q.method !== 'PUT' : q.method !== 'GET') return no(405, 'method'); await each(env, at, o => L.push(o.key.slice(at.length))); L.sort(); if (!day) return J(200, { days: L });
+  const n = +q.headers.get('content-length'); if (!(n > 0) || !q.body) return no(411, 'length'); if (n > 5e6) return no(413, 'big'); if (!(Math.abs(Date.parse(day) - Date.now()) < 1728e5)) return no(400, 'day');
+  if (!L.some(x => x.slice(0, 7) === day.slice(0, 7))) { await env.BOOKS.put(at + day, q.body); L.push(day); L.sort(); for (const x of L.splice(0, Math.max(0, L.length - 4))) await env.BOOKS.delete(at + x); } return J(200, { days: L });
+}
+
 async function run(q, env) {
-  const { pathname } = new URL(q.url), m = pathname.match(FILE), C = cfg(env); if (pathname === '/') return new Response(HI, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); if (pathname === '/box' && q.method === 'GET') return J(200, { key: (await lock(env)).pub }); if (!m && !['/list', '/push', '/box'].includes(pathname)) return no(404, 'path');
-  const w = await who(q, env); if (w instanceof Response) return w; if (pathname === '/push') return bell(q, env, w); if (pathname === '/box') return q.method === 'PUT' ? unlock(q, env) : no(405, 'method'); const mine = w.id + '/', key = m && (m[1] === 's' ? ALL : mine) + m[2], boss = w.role === 'owner';
+  const { pathname } = new URL(q.url), m = pathname.match(FILE), k = pathname.match(/^\/bk(?:\/(\d{4}-\d\d-\d\d))?$/), C = cfg(env); if (pathname === '/') return new Response(HI, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); if (pathname === '/box' && q.method === 'GET') return J(200, { key: (await lock(env)).pub }); if (!m && !k && !['/list', '/push', '/box'].includes(pathname)) return no(404, 'path');
+  const w = await who(q, env); if (w instanceof Response) return w; if (pathname === '/push') return bell(q, env, w); if (k) return copies(q, env, w, k[1]); if (pathname === '/box') return q.method === 'PUT' ? unlock(q, env) : no(405, 'method'); const mine = w.id + '/', key = m && (m[1] === 's' ? ALL : mine) + m[2], boss = w.role === 'owner';
   if (!m) { if (q.method !== 'GET') return no(405, 'method'); const files = {}, shared = {}; let used = 0; await each(env, mine, o => { files[o.key.slice(mine.length)] = o.size; used += o.size; }); await each(env, ALL, o => { shared[o.key.slice(ALL.length)] = o.size; if (boss) used += o.size; }); return J(200, { files, shared, used, room: C.share[w.role] }); }
   if (q.method === 'GET') { const o = await env.BOOKS.get(key); return o ? new Response(o.body, { headers: { 'content-type': 'application/pdf', 'cache-control': 'private, no-store' } }) : no(404, 'not_found'); }
   if (m[1] === 's' && !boss) return no(403, 'owner'); if (q.method === 'DELETE') { await env.BOOKS.delete(key); return J(204); }
