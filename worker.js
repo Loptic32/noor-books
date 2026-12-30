@@ -65,9 +65,10 @@ async function ring(env, dev, sub, m, again) {
   if (!again && (r.status === 429 || r.status >= 500)) { await new Promise(f => setTimeout(f, 1500)); return ring(env, dev, sub, m, 1); }   // علقت لحظة: مرة ثانية
   if (r.status === 404 || r.status === 410) await env.BOOKS.delete(dev); else if (!r.ok) console.warn('push', r.status, new URL(sub.endpoint).host); return r.status;   // ٤٠٤ و٤١٠: العنوان انلغى. الجهاز يعرف من had وياخذ عنوان يديد
 }
-const S = (x, n) => String(x ?? '').slice(0, n), row = x => x && Number.isFinite(x.due) && /^\/[\w/?=&.-]*$/.test(x.url || '/') && { id: S(x.id, 80), due: Math.round(x.due), title: S(x.title, 120), body: S(x.body, 300), url: S(x.url || '/', 200) };
+// c: موعد مقفول بمفتاح الشخص، ومفتاحه ما يوصل هني أبداً. الي بدونه من نسخة قديمة من البرنامج
+const S = (x, n) => String(x ?? '').slice(0, n), row = x => x && Number.isFinite(x.due) && (typeof x.c === 'string' ? /^[\w-]{24,2000}$/.test(x.c) && { due: Math.round(x.due), c: x.c } : /^\/[\w/?=&.-]*$/.test(x.url || '/') && { id: S(x.id, 80), due: Math.round(x.due), title: S(x.title, 120), body: S(x.body, 300), url: S(x.url || '/', 200) });
 async function bell(q, env, w) {
-  if (q.method === 'GET') return J(200, { key: (await vapid(env)).pub }); if (q.method !== 'PUT') return no(405, 'method'); if (!(+q.headers.get('content-length') <= 400000)) return no(413, 'big');
+  if (q.method === 'GET') return J(200, { key: (await vapid(env)).pub, c: 1 }); if (q.method !== 'PUT') return no(405, 'method'); if (!(+q.headers.get('content-length') <= 400000)) return no(413, 'big');
   const b = await q.json().catch(() => 0), mine = `push/${w.id}/`; if (!b || typeof b !== 'object') return no(400, 'json'); const at = async u => mine + 's/' + [...new Uint8Array(await C.digest('SHA-256', enc(u)))].slice(0, 12).map(x => x.toString(16).padStart(2, '0')).join('') + '.json';
   if (b.off) await env.BOOKS.delete(await at(S(b.off, 1000)));
   if (Array.isArray(b.rows)) await env.BOOKS.put(mine + 'plan.json', JSON.stringify(b.rows.slice(0, 700).map(row).filter(Boolean)));
@@ -83,7 +84,7 @@ const held = new Map(), read = async (env, o) => { const h = held.get(o.key); if
 async function tick(env, to) {
   const P = new Map(); await each(env, 'push/', o => { const [, id, f, d] = o.key.split('/'), u = P.get(id) || { devs: [] }; if (d) u.devs.push(o); else if (f === 'plan.json') u.plan = o; P.set(id, u); }); const U = [...P.values()].filter(u => u.plan && u.devs.length); if (!U.length) return;
   const L = await env.BOOKS.get('sys/last.json'), from = Math.max(L ? await L.json() : to - 60000, to - 1200000); await env.BOOKS.put('sys/last.json', JSON.stringify(to));
-  await Promise.allSettled(U.map(async u => { const due = (await read(env, u.plan) || []).filter(x => x.due > from && x.due <= to); if (due.length) await Promise.allSettled(u.devs.map(async o => { const sub = await read(env, o); if (sub) for (const x of due) await ring(env, o.key, sub, { id: x.id, title: x.title, body: x.body, url: x.url }); })); }));
+  await Promise.allSettled(U.map(async u => { const due = (await read(env, u.plan) || []).filter(x => x.due > from && x.due <= to); if (due.length) await Promise.allSettled(u.devs.map(async o => { const sub = await read(env, o); if (sub) for (const x of due) await ring(env, o.key, sub, x.c ? { c: x.c } : { id: x.id, title: x.title, body: x.body, url: x.url }); })); }));
 }
 
 // نسخة احتياطية وحدة بالشهر لكل حساب، وآخر ٤ بس. اليوم لازم يكون اليوم صج، عشان جهاز ساعته غلط ما يطرد النسخ الصح
